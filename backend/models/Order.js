@@ -61,6 +61,7 @@ const orderSchema = new mongoose.Schema({
     storagePublicId: String,
     storageResourceType: String,
     storageDeliveryType: String,
+    transactionReference: { type: String, default: '' },
     uploadedVia: {           // Track upload method
       type: String,
       enum: ['website', 'whatsapp'],
@@ -94,7 +95,13 @@ const orderSchema = new mongoose.Schema({
   isPaid: { type: Boolean, default: false },
   paidAt: { type: Date },
   isDelivered: { type: Boolean, default: false },
-  deliveredAt: { type: Date }
+  deliveredAt: { type: Date },
+  statusHistory: [{
+    status: { type: String, default: '' },
+    note: { type: String, default: '' },
+    at: { type: Date, default: Date.now },
+    by: { type: String, default: 'system' }
+  }]
 }, {
   timestamps: true
 });

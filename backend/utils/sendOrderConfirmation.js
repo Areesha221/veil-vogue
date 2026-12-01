@@ -179,3 +179,86 @@ export const sendOrderConfirmation = async (order, user, options = {}) => {
     return false;
   }
 };
+
+export const sendReceiptStatusEmail = async (order, user, { verified, adminNotes = '' } = {}) => {
+  try {
+    if (!user?.email) return false;
+    const frontendBase = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+    const trackLink = order.isGuest
+      ? `${frontendBase}/track-order?order=${encodeURIComponent(order.orderNumber || '')}`
+      : `${frontendBase}/profile`;
+    const statusLabel = verified ? 'Verified' : 'Rejected';
+    const statusColor = verified ? '#059669' : '#dc2626';
+    const statusBg = verified ? '#ecfdf5' : '#fef2f2';
+    const statusBorder = verified ? '#a7f3d0' : '#fecaca';
+    const message = verified
+      ? `Your payment receipt for order <strong>${order.orderNumber}</strong> has been verified. Your order is now being processed.`
+      : `Your payment receipt for order <strong>${order.orderNumber}</strong> was rejected.${adminNotes ? ` Reason: <strong>${String(adminNotes).slice(0, 300)}</strong>.` : ''} Please upload a valid receipt or contact support.`;
+
+    const html = `
+      <div style="margin:0;padding:24px;background:#f6f1e8;font-family:Arial,'Segoe UI',sans-serif;color:#111827;">
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;background:#fff;border:1px solid #eadfcb;border-radius:16px;overflow:hidden;">
+          <tr><td style="background:linear-gradient(135deg,#d4af37,#f3e3bf);padding:30px 24px;text-align:center;">
+            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:700;color:#111827;">Veil &amp; Vogue</div>
+            <div style="font-size:12px;letter-spacing:2px;color:#3f3f3f;margin-top:6px;text-transform:uppercase;">Payment Receipt Update</div>
+          </td></tr>
+          <tr><td style="padding:28px;">
+            <div style="background:${statusBg};border:1px solid ${statusBorder};border-left:5px solid ${statusColor};padding:16px 18px;border-radius:10px;">
+              <div style="font-size:20px;font-weight:700;color:${statusColor};margin-bottom:8px;">Receipt ${statusLabel}</div>
+              <div style="font-size:14px;color:#374151;line-height:1.7;">${message}</div>
+            </div>
+            <div style="margin-top:20px;background:#faf8f3;border:1px solid #efe5d2;border-radius:10px;padding:14px;font-size:14px;color:#374151;">
+              <div><strong>Order:</strong> ${order.orderNumber || 'N/A'}</div>
+              <div style="margin-top:6px;"><strong>Status:</strong> ${order.orderStatus || 'N/A'}</div>
+              <div style="margin-top:6px;"><strong>Payment:</strong> ${order.paymentStatus || 'N/A'}</div>
+            </div>
+            <div style="text-align:center;margin-top:24px;">
+              <a href="${trackLink}" style="display:inline-block;background:#d4af37;color:#fff;text-decoration:none;padding:12px 24px;border-radius:999px;font-weight:700;font-size:14px;">${order.isGuest ? 'Track Order' : 'View Your Orders'}</a>
+            </div>
+          </td></tr>
+        </table>
+      </div>`;
+    await sendEmail({ email: user.email, subject: `Payment Receipt ${statusLabel} - ${order.orderNumber} | Veil & Vogue`, html });
+    return true;
+  } catch (error) {
+    console.error('Receipt status email error:', error?.message || error);
+    return false;
+  }
+};
+
+export const sendAdminOrderAlertEmail = async (order) => {
+  try {
+    const adminEmail = process.env.ADMIN_ALERT_EMAIL || process.env.EMAIL_USER;
+    if (!adminEmail) return false;
+    const frontendBase = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+    const adminLink = `${frontendBase}/admin/orders`;
+    const total = Number(order.totalPrice ?? order.total ?? 0).toLocaleString('en-PK');
+    const customer = order.shippingAddress?.fullName || order.guestInfo?.name || 'Customer';
+    const html = `
+      <div style="margin:0;padding:24px;background:#f6f1e8;font-family:Arial,'Segoe UI',sans-serif;color:#111827;">
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;background:#fff;border:1px solid #eadfcb;border-radius:16px;overflow:hidden;">
+          <tr><td style="background:#111827;padding:28px 24px;text-align:center;">
+            <div style="font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:700;color:#d4af37;">Veil &amp; Vogue Admin</div>
+            <div style="font-size:12px;letter-spacing:1.5px;color:#e5e7eb;margin-top:6px;text-transform:uppercase;">New Order Alert</div>
+          </td></tr>
+          <tr><td style="padding:28px;">
+            <div style="background:#fffbeb;border:1px solid #fde68a;border-left:5px solid #d4af37;padding:16px 18px;border-radius:10px;font-size:14px;color:#374151;line-height:1.7;">
+              A new order has been placed.<br/>
+              <strong>Order:</strong> ${order.orderNumber || 'N/A'}<br/>
+              <strong>Customer:</strong> ${customer}<br/>
+              <strong>Total:</strong> PKR ${total}<br/>
+              <strong>Payment:</strong> ${order.paymentMethod || 'N/A'}
+            </div>
+            <div style="text-align:center;margin-top:24px;">
+              <a href="${adminLink}" style="display:inline-block;background:#d4af37;color:#fff;text-decoration:none;padding:12px 24px;border-radius:999px;font-weight:700;font-size:14px;">Open Admin Orders</a>
+            </div>
+          </td></tr>
+        </table>
+      </div>`;
+    await sendEmail({ email: adminEmail, subject: `New Order ${order.orderNumber || ''} | Veil & Vogue`, html });
+    return true;
+  } catch (error) {
+    console.error('Admin order alert email error:', error?.message || error);
+    return false;
+  }
+};

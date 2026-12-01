@@ -13,6 +13,7 @@ import Notification from '../models/Notification.js';
 import AuditLog from '../models/AuditLog.js';
 import Message from '../models/Message.js';
 import { logAudit, pickAuditFields } from '../utils/audit.js';
+import { sendReceiptStatusEmail } from '../utils/sendOrderConfirmation.js';
 import { resolveLocalAbsolutePathFromStored, buildCloudinaryDeliveryUrl } from '../utils/uploadStorage.js';
 import { isHttpUrl } from '../utils/publicUrl.js';
 
@@ -318,8 +319,21 @@ router.put('/orders/:id', protect, admin, async (req, res) => {
       updates.deliveredAt = null;
     }
 
-    const order = await Order.findByIdAndUpdate(req.params.id, updates, { new: true })
-      .populate('user', 'name email phone');
+    const order = await Order.findByIdAndUpdate(
+      req.params.id,
+      {
+        $set: updates,
+        $push: {
+          statusHistory: {
+            status: orderStatus,
+            note: `Status changed from ${existing.orderStatus} to ${orderStatus}`,
+            at: new Date(),
+            by: 'admin'
+          }
+        }
+      },
+      { new: true }
+    ).populate('user', 'name email phone');
 
     await logAudit(req, {
       action: 'admin.order.status_update',
@@ -487,8 +501,22 @@ router.put('/orders/:id/verify-receipt', protect, admin, async (req, res) => {
       update.paidAt = null;
     }
 
-    const order = await Order.findByIdAndUpdate(req.params.id, update, { new: true })
-      .populate('user', 'name email phone');
+    const statusNote = isVerified ? 'Payment receipt verified by admin' : `Payment receipt rejected by admin${adminNotes ? `: ${String(adminNotes).slice(0, 200)}` : ''}`;
+    const order = await Order.findByIdAndUpdate(
+      req.params.id,
+      {
+        $set: update,
+        $push: {
+          statusHistory: {
+            status: isVerified ? 'PROCESSING' : 'CANCELLED',
+            note: statusNote,
+            at: new Date(),
+            by: 'admin'
+          }
+        }
+      },
+      { new: true }
+    ).populate('user', 'name email phone');
 
     // If rejected and user account exists, create in-app notification
     if (!isVerified && order.user?._id) {
@@ -522,6 +550,13 @@ router.put('/orders/:id/verify-receipt', protect, admin, async (req, res) => {
       },
       metadata: { adminNotes: String(adminNotes || '').slice(0, 500) }
     });
+
+    const recipient = order.user?.email
+      ? { email: order.user.email, name: order.user.name }
+      : (order.guestInfo?.email ? { email: order.guestInfo.email, name: order.guestInfo.name } : null);
+    if (recipient?.email) {
+      void sendReceiptStatusEmail(order, recipient, { verified: isVerified, adminNotes }).catch((e) => console.error('Receipt status email failed:', e?.message || e));
+    }
 
     res.json(order);
   } catch (error) {

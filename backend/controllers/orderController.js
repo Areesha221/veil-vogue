@@ -7,7 +7,7 @@ import https from 'https';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import User from '../models/User.js';
-import { sendOrderConfirmation } from '../utils/sendOrderConfirmation.js';
+import { sendOrderConfirmation, sendAdminOrderAlertEmail } from '../utils/sendOrderConfirmation.js';
 import { sanitizeOrderItem, validateShippingAddress, validateEmail, toTrimmedString } from '../utils/validate.js';
 import { uploadReceiptFile, resolveLocalAbsolutePathFromStored, buildCloudinaryDeliveryUrl } from '../utils/uploadStorage.js';
 import { isHttpUrl } from '../utils/publicUrl.js';
@@ -105,39 +105,38 @@ export const createOrder = asyncHandler(async (req, res) => {
     guestInfo = { name: name.slice(0, 120), email: email.slice(0, 254), phone: phone.slice(0, 30) };
   }
 
-  // Validate products and stock, and use trusted prices
+  // Validate products and atomically reserve stock to reduce oversell risk
   const verifiedItems = [];
+  const decremented = [];
   for (const item of orderItems) {
-    const product = await Product.findById(item.product);
-    if (!product) {
-      return res.status(400).json({ message: `Product not found: ${item.name}` });
+    const updated = await Product.findOneAndUpdate(
+      { _id: item.product, stock: { $gte: item.quantity } },
+      { $inc: { stock: -item.quantity, sold: item.quantity } },
+      { new: true }
+    );
+
+    if (!updated) {
+      // Roll back any stock decrements already applied in this request
+      for (const prev of decremented) {
+        await Product.findByIdAndUpdate(prev.product, { $inc: { stock: prev.quantity, sold: -prev.quantity } });
+      }
+      const exists = await Product.findById(item.product).select('name stock');
+      if (!exists) return res.status(400).json({ message: `Product not found: ${item.name}` });
+      return res.status(400).json({ message: `Insufficient stock for ${exists.name || item.name}` });
     }
-    if (typeof product.stock === 'number' && product.stock < item.quantity) {
-      return res.status(400).json({ message: `Insufficient stock for ${product.name}` });
-    }
+
+    decremented.push({ product: updated._id, quantity: item.quantity });
     verifiedItems.push({
-      name: product.name || item.name,
+      name: updated.name || item.name,
       quantity: item.quantity,
-      image: (Array.isArray(product.images) && product.images[0]) || item.image || '',
-      price: Number(product.price ?? item.price),
-      product: product._id,
+      image: (Array.isArray(updated.images) && updated.images[0]) || item.image || '',
+      price: Number(updated.price ?? item.price),
+      product: updated._id,
       ...(item.variant ? { variant: item.variant } : {})
     });
   }
 
   const { itemsPrice, discountPrice, shippingPrice, totalPrice } = computePricing(verifiedItems);
-
-  // Update stock after validation
-  for (const item of verifiedItems) {
-    const product = await Product.findById(item.product);
-    if (product) {
-      if (typeof product.stock === 'number') {
-        product.stock = Math.max(0, product.stock - item.quantity);
-      }
-      product.sold = (product.sold || 0) + item.quantity;
-      await product.save();
-    }
-  }
 
   let guestAccessToken = null;
   let guestAccessTokenHash = null;
@@ -162,7 +161,8 @@ export const createOrder = asyncHandler(async (req, res) => {
     notes: toTrimmedString(req.body.notes || req.body.orderNote || '').slice(0, 1000),
     giftMessage: toTrimmedString(req.body.giftMessage || req.body.giftNote || '').slice(0, 1000),
     orderStatus: 'PENDING',
-    paymentStatus: 'PENDING'
+    paymentStatus: 'PENDING',
+    statusHistory: [{ status: 'PENDING', note: 'Order placed', at: new Date(), by: isGuest ? 'guest' : 'customer' }]
   });
 
   // Send confirmation email (best effort, non-blocking so checkout response is not delayed/hung)
@@ -184,6 +184,9 @@ export const createOrder = asyncHandler(async (req, res) => {
       console.error('Order email error:', error?.message || error);
     }
   })();
+
+  // Admin alert (best effort, non-blocking)
+  void sendAdminOrderAlertEmail(order).catch((error) => console.error('Admin order alert error:', error?.message || error));
 
   const response = order.toObject();
   if (guestAccessToken) {
