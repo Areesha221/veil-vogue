@@ -2,27 +2,12 @@ import sendEmail from './sendEmail.js';
 
 export const sendOrderConfirmation = async (order, user, options = {}) => {
   try {
-    console.log('sendOrderConfirmation called with order:', order.orderNumber);
-
     const frontendBase = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
     const isGuest = Boolean(options.isGuest || order.isGuest || !order.user);
     const guestToken = options.guestAccessToken;
     const trackLink = isGuest
       ? `${frontendBase}/track-order?order=${encodeURIComponent(order.orderNumber || '')}${guestToken ? `&token=${encodeURIComponent(guestToken)}` : ''}`
       : `${frontendBase}/profile`;
-
-    const itemsList = (order.orderItems || order.items || [])
-      .map((item) => `
-        <tr style="border-bottom: 1px solid #e5e7eb;">
-          <td style="padding: 12px 8px; color: #333;">
-            <strong>${item.name || 'Product'}</strong>
-            ${item.variant ? `<br/><span style="color: #666; font-size: 12px;">Variant: ${item.variant}</span>` : ''}
-          </td>
-          <td style="padding: 12px 8px; text-align: center; color: #333;">${item.quantity || 1}</td>
-          <td style="padding: 12px 8px; text-align: right; color: #333;">PKR ${((item.price || 0) * (item.quantity || 1)).toLocaleString()}</td>
-        </tr>
-      `)
-      .join('');
 
     const paymentMethodNames = {
       COD: 'Cash on Delivery',
@@ -33,102 +18,156 @@ export const sendOrderConfirmation = async (order, user, options = {}) => {
       STRIPE: 'Stripe'
     };
 
+    const statusColors = { PENDING: '#b45309', PROCESSING: '#2563eb', SHIPPED: '#7c3aed', DELIVERED: '#059669', CANCELLED: '#dc2626' };
     const paymentDisplay = paymentMethodNames[order.paymentMethod] || order.paymentMethod || 'Not specified';
-    const statusColors = { PENDING: '#f59e0b', PROCESSING: '#3b82f6', SHIPPED: '#8b5cf6', DELIVERED: '#10b981', CANCELLED: '#ef4444' };
-    const statusColor = statusColors[order.orderStatus] || '#6b7280';
+    const statusColor = statusColors[order.orderStatus] || '#374151';
 
-    const itemsPrice = order.itemsPrice || order.subtotal || 0;
-    const shippingPrice = order.shippingPrice || order.shipping || 0;
-    const totalPrice = order.totalPrice || order.total || 0;
+    const itemsPrice = Number(order.itemsPrice ?? order.subtotal ?? 0);
+    const discountPrice = Number(order.discountPrice ?? order.discount ?? 0);
+    const shippingPrice = Number(order.shippingPrice ?? order.shipping ?? 0);
+    const totalPrice = Number(order.totalPrice ?? order.total ?? 0);
+    const fmt = (n) => `PKR ${Number(n || 0).toLocaleString('en-PK')}`;
+
+    const itemsRows = (order.orderItems || order.items || []).map((item) => {
+      const qty = Number(item.quantity || 1);
+      const price = Number(item.price || 0);
+      const lineTotal = price * qty;
+      const variant = item.variant ? `<div style="color:#6b7280;font-size:12px;margin-top:4px;">Variant: ${item.variant}</div>` : '';
+      return `
+        <tr>
+          <td style="padding:14px 12px;border-bottom:1px solid #ece7da;color:#1f2937;font-size:14px;line-height:1.5;">
+            <div style="font-weight:600;">${item.name || 'Product'}</div>
+            ${variant}
+          </td>
+          <td style="padding:14px 12px;border-bottom:1px solid #ece7da;text-align:center;color:#374151;font-size:14px;">${qty}</td>
+          <td style="padding:14px 12px;border-bottom:1px solid #ece7da;text-align:right;color:#374151;font-size:14px;">${fmt(price)}</td>
+          <td style="padding:14px 12px;border-bottom:1px solid #ece7da;text-align:right;color:#111827;font-size:14px;font-weight:600;">${fmt(lineTotal)}</td>
+        </tr>`;
+    }).join('');
+
+    const discountRow = discountPrice > 0 ? `
+      <tr>
+        <td style="padding:8px 0;color:#166534;font-size:14px;">Discount (10% off)</td>
+        <td style="padding:8px 0;text-align:right;color:#166534;font-size:14px;font-weight:600;">- ${fmt(discountPrice)}</td>
+      </tr>` : '';
+
+    const giftNote = String(order.giftMessage || '').trim();
+    const orderNote = String(order.notes || '').trim();
 
     const emailHtml = `
-      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 650px; margin: 0 auto; background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-        <div style="background: linear-gradient(135deg, #d4af37 0%, #f4e5c2 100%); padding: 40px 30px; text-align: center;">
-          <h1 style="margin: 0; color: #0a0a0a; font-size: 36px; font-family: Georgia, serif;">Veil & Vogue</h1>
-          <p style="color: #0a0a0a; margin: 10px 0 0 0; font-size: 14px; letter-spacing: 2px;">WHERE MODESTY MEETS ELEGANCE</p>
-        </div>
-        <div style="background: #f0fdf4; border-left: 5px solid #10b981; padding: 20px; margin: 30px;">
-          <h2 style="margin: 0 0 10px 0; color: #065f46; font-size: 22px;">Order Confirmed</h2>
-          <p style="margin: 0; color: #065f46; font-size: 15px;">Thank you for shopping with us, <strong>${user?.name || order.shippingAddress?.fullName || 'Valued Customer'}</strong>!</p>
-        </div>
-        <div style="padding: 0 30px;">
-          <h3 style="color: #111827; font-size: 18px; border-bottom: 2px solid #d4af37; padding-bottom: 10px;">Order Details</h3>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin: 20px 0;">
-            <div style="background: #f9fafb; padding: 15px; border-radius: 8px;">
-              <p style="margin: 0; color: #6b7280; font-size: 12px; text-transform: uppercase;">Order Number</p>
-              <p style="margin: 5px 0 0 0; color: #111827; font-size: 18px; font-weight: bold;">${order.orderNumber || 'N/A'}</p>
-            </div>
-            <div style="background: #f9fafb; padding: 15px; border-radius: 8px;">
-              <p style="margin: 0; color: #6b7280; font-size: 12px; text-transform: uppercase;">Order Date</p>
-              <p style="margin: 5px 0 0 0; color: #111827; font-size: 16px; font-weight: bold;">${new Date(order.createdAt || Date.now()).toLocaleDateString('en-PK', { day: '2-digit', month: 'long', year: 'numeric' })}</p>
-            </div>
-            <div style="background: #f9fafb; padding: 15px; border-radius: 8px;">
-              <p style="margin: 0; color: #6b7280; font-size: 12px; text-transform: uppercase;">Payment Method</p>
-              <p style="margin: 5px 0 0 0; color: #111827; font-size: 16px; font-weight: bold;">${paymentDisplay}</p>
-            </div>
-            <div style="background: #f9fafb; padding: 15px; border-radius: 8px;">
-              <p style="margin: 0; color: #6b7280; font-size: 12px; text-transform: uppercase;">Status</p>
-              <p style="margin: 5px 0 0 0; color: ${statusColor}; font-size: 16px; font-weight: bold;">${order.orderStatus || 'PENDING'}</p>
-            </div>
-          </div>
-          <h3 style="color: #111827; font-size: 18px; border-bottom: 2px solid #d4af37; padding-bottom: 10px; margin-top: 30px;">Items Ordered</h3>
-          <table style="width: 100%; border-collapse: collapse; margin: 15px 0;">
-            <thead>
-              <tr style="background: #f9fafb;">
-                <th style="padding: 12px 8px; text-align: left; color: #374151; font-size: 13px;">Product</th>
-                <th style="padding: 12px 8px; text-align: center; color: #374151; font-size: 13px;">Qty</th>
-                <th style="padding: 12px 8px; text-align: right; color: #374151; font-size: 13px;">Price</th>
-              </tr>
-            </thead>
-            <tbody>${itemsList}</tbody>
-          </table>
-          <h3 style="color: #111827; font-size: 18px; border-bottom: 2px solid #d4af37; padding-bottom: 10px; margin-top: 30px;">Shipping Address</h3>
-          <div style="background: #f9fafb; padding: 15px; border-radius: 8px; margin: 15px 0;">
-            <p style="margin: 0; color: #111827; font-size: 15px;">
-              <strong>${order.shippingAddress?.fullName || 'N/A'}</strong><br/>
-              ${order.shippingAddress?.street || ''}<br/>
-              ${order.shippingAddress?.city || ''}, ${order.shippingAddress?.state || ''} ${order.shippingAddress?.zip || ''}<br/>
-              ${order.shippingAddress?.country || ''}<br/>
-              ${order.shippingAddress?.phone || ''}
-            </p>
-          </div>
-          <div style="background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%); padding: 20px; border-radius: 10px; margin: 25px 0;">
-            <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-              <span style="color: #78350f;">Subtotal:</span>
-              <span style="color: #78350f; font-weight: bold;">PKR ${itemsPrice.toLocaleString()}</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
-              <span style="color: #78350f;">Shipping:</span>
-              <span style="color: #78350f; font-weight: bold;">${shippingPrice === 0 ? 'FREE' : 'PKR ' + shippingPrice.toLocaleString()}</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; padding-top: 12px; border-top: 2px solid #d4af37; margin-top: 12px;">
-              <span style="color: #78350f; font-size: 18px; font-weight: bold;">Total:</span>
-              <span style="color: #78350f; font-size: 22px; font-weight: bold;">PKR ${totalPrice.toLocaleString()}</span>
-            </div>
-          </div>
-          ${['BANK_TRANSFER', 'JAZZCASH', 'EASYPAISA', 'NAYAPAY'].includes(order.paymentMethod) ? `
-            <div style="background: #eff6ff; border-left: 5px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 8px;">
-              <p style="margin: 0 0 10px 0; color: #1e40af; font-weight: bold;">Payment Receipt Required</p>
-              <p style="margin: 0; color: #1e40af; font-size: 14px;">Please upload/send your payment receipt with your Order Number <strong>${order.orderNumber}</strong> so we can verify your payment.</p>
-            </div>
-          ` : ''}
-          <div style="text-align: center; margin: 30px 0 20px 0;">
-            <p style="color: #6b7280; font-size: 14px; line-height: 1.6;">Thank you for choosing <strong style="color: #d4af37;">Veil & Vogue</strong>!<br/>You can track your order status using the link below.</p>
-            <a href="${trackLink}" style="display: inline-block; background: #d4af37; color: white; padding: 12px 30px; text-decoration: none; border-radius: 50px; font-weight: bold; margin-top: 15px;">${isGuest ? 'Track Your Order' : 'View Your Orders'}</a>
-          </div>
-        </div>
-        <div style="background: #f4f4f4; padding: 25px; text-align: center; color: #666; font-size: 12px; border-top: 1px solid #e5e7eb;">
-          <p style="margin: 0 0 10px 0;"><strong>Veil & Vogue</strong> - Where Modesty Meets Elegance</p>
-          <p style="margin: 0 0 5px 0;">veilandvogue5320@gmail.com | +92 314 4129295</p>
-          <p style="margin: 0;">Faisalabad, Pakistan</p>
-          <p style="margin: 15px 0 0 0; font-size: 11px; color: #9ca3af;">&copy; ${new Date().getFullYear()} Veil & Vogue. All rights reserved.</p>
-        </div>
+      <div style="margin:0;padding:24px;background:#f6f1e8;font-family:Arial,'Segoe UI',sans-serif;color:#111827;">
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #eadfcb;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td style="background:linear-gradient(135deg,#d4af37 0%,#f3e3bf 100%);padding:36px 28px;text-align:center;">
+              <div style="font-family:Georgia,'Times New Roman',serif;font-size:34px;font-weight:700;color:#111827;letter-spacing:0.5px;">Veil &amp; Vogue</div>
+              <div style="margin-top:8px;font-size:12px;letter-spacing:2px;color:#3f3f3f;text-transform:uppercase;">Where Modesty Meets Elegance</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-left:5px solid #10b981;padding:16px 18px;border-radius:10px;">
+                <div style="font-size:22px;font-weight:700;color:#065f46;margin-bottom:6px;">Order Confirmed</div>
+                <div style="font-size:14px;color:#065f46;line-height:1.6;">Thank you for shopping with us, <strong>${user?.name || order.shippingAddress?.fullName || 'Valued Customer'}</strong>. Your order has been received.</div>
+              </div>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-top:22px;border-collapse:separate;border-spacing:10px 0;margin-left:-10px;margin-right:-10px;">
+                <tr>
+                  <td style="width:50%;background:#faf8f3;border:1px solid #efe5d2;border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:0.6px;">Order Number</div>
+                    <div style="font-size:18px;font-weight:700;color:#111827;margin-top:6px;">${order.orderNumber || 'N/A'}</div>
+                  </td>
+                  <td style="width:50%;background:#faf8f3;border:1px solid #efe5d2;border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:0.6px;">Order Date</div>
+                    <div style="font-size:15px;font-weight:700;color:#111827;margin-top:6px;">${new Date(order.createdAt || Date.now()).toLocaleDateString('en-PK', { day: '2-digit', month: 'long', year: 'numeric' })}</div>
+                  </td>
+                </tr>
+                <tr><td colspan="2" style="height:10px;"></td></tr>
+                <tr>
+                  <td style="width:50%;background:#faf8f3;border:1px solid #efe5d2;border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:0.6px;">Payment Method</div>
+                    <div style="font-size:15px;font-weight:700;color:#111827;margin-top:6px;">${paymentDisplay}</div>
+                  </td>
+                  <td style="width:50%;background:#faf8f3;border:1px solid #efe5d2;border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:0.6px;">Status</div>
+                    <div style="font-size:15px;font-weight:700;color:${statusColor};margin-top:6px;">${order.orderStatus || 'PENDING'}</div>
+                  </td>
+                </tr>
+              </table>
+
+              <div style="margin-top:28px;font-size:18px;font-weight:700;color:#111827;border-bottom:2px solid #d4af37;padding-bottom:10px;">Order Receipt</div>
+              <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;margin-top:10px;">
+                <thead>
+                  <tr style="background:#faf8f3;">
+                    <th align="left" style="padding:12px;color:#374151;font-size:12px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #ece7da;">Item</th>
+                    <th align="center" style="padding:12px;color:#374151;font-size:12px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #ece7da;">Qty</th>
+                    <th align="right" style="padding:12px;color:#374151;font-size:12px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #ece7da;">Price</th>
+                    <th align="right" style="padding:12px;color:#374151;font-size:12px;text-transform:uppercase;letter-spacing:0.5px;border-bottom:1px solid #ece7da;">Total</th>
+                  </tr>
+                </thead>
+                <tbody>${itemsRows}</tbody>
+              </table>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-top:18px;background:#fffaf0;border:1px solid #ecdcae;border-radius:12px;">
+                <tr>
+                  <td style="padding:18px;">
+                    <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
+                      <tr>
+                        <td style="padding:8px 0;color:#78350f;font-size:14px;">Subtotal</td>
+                        <td style="padding:8px 0;text-align:right;color:#78350f;font-size:14px;font-weight:600;">${fmt(itemsPrice)}</td>
+                      </tr>
+                      ${discountRow}
+                      <tr>
+                        <td style="padding:8px 0;color:#78350f;font-size:14px;">Shipping</td>
+                        <td style="padding:8px 0;text-align:right;color:#78350f;font-size:14px;font-weight:600;">${shippingPrice === 0 ? 'FREE' : fmt(shippingPrice)}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding:14px 0 0 0;border-top:2px solid #d4af37;color:#78350f;font-size:16px;font-weight:700;">Total Paid / Payable</td>
+                        <td style="padding:14px 0 0 0;border-top:2px solid #d4af37;text-align:right;color:#78350f;font-size:20px;font-weight:700;">${fmt(totalPrice)}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <div style="margin-top:28px;font-size:18px;font-weight:700;color:#111827;border-bottom:2px solid #d4af37;padding-bottom:10px;">Shipping Address</div>
+              <div style="margin-top:12px;background:#faf8f3;border:1px solid #efe5d2;border-radius:10px;padding:16px;font-size:14px;line-height:1.7;color:#374151;">
+                <div style="font-weight:700;color:#111827;">${order.shippingAddress?.fullName || 'N/A'}</div>
+                <div>${[order.shippingAddress?.street, order.shippingAddress?.city, order.shippingAddress?.state, order.shippingAddress?.zip].filter(Boolean).join(', ')}</div>
+                <div>${order.shippingAddress?.country || 'Pakistan'}</div>
+                <div>${order.shippingAddress?.phone || ''}</div>
+                ${order.shippingAddress?.email ? `<div>${order.shippingAddress.email}</div>` : ''}
+              </div>
+
+              ${giftNote ? `<div style="margin-top:16px;background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:14px;font-size:14px;color:#9a3412;"><strong>Gift Note:</strong> ${giftNote}</div>` : ''}
+              ${orderNote ? `<div style="margin-top:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;font-size:14px;color:#334155;"><strong>Order Note:</strong> ${orderNote}</div>` : ''}
+
+              ${['BANK_TRANSFER', 'JAZZCASH', 'EASYPAISA', 'NAYAPAY'].includes(order.paymentMethod) ? `
+                <div style="margin-top:20px;background:#eff6ff;border:1px solid #bfdbfe;border-left:5px solid #3b82f6;padding:16px;border-radius:10px;">
+                  <div style="font-weight:700;color:#1e40af;margin-bottom:6px;">Payment Receipt Required</div>
+                  <div style="font-size:14px;color:#1e40af;line-height:1.6;">Please upload/send your payment receipt with Order Number <strong>${order.orderNumber}</strong> so we can verify your payment.</div>
+                </div>
+              ` : ''}
+
+              <div style="text-align:center;margin-top:28px;">
+                <a href="${trackLink}" style="display:inline-block;background:#d4af37;color:#ffffff;text-decoration:none;padding:13px 28px;border-radius:999px;font-weight:700;font-size:14px;">${isGuest ? 'Track Your Order' : 'View Your Orders'}</a>
+              </div>
+              <p style="margin:18px 0 0 0;text-align:center;font-size:13px;color:#6b7280;line-height:1.7;">Need help? Reply to this email or contact us at veilandvogue5320@gmail.com.</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#faf8f3;padding:22px 28px;text-align:center;border-top:1px solid #ece7da;">
+              <div style="font-size:13px;font-weight:700;color:#374151;">Veil &amp; Vogue</div>
+              <div style="font-size:12px;color:#6b7280;margin-top:6px;line-height:1.7;">veilandvogue5320@gmail.com | +92 314 4129295<br/>Faisalabad, Pakistan</div>
+              <div style="font-size:11px;color:#9ca3af;margin-top:10px;">&copy; ${new Date().getFullYear()} Veil &amp; Vogue. All rights reserved.</div>
+            </td>
+          </tr>
+        </table>
       </div>
     `;
 
     await sendEmail({
       email: user.email,
-      subject: `Order Confirmed - ${order.orderNumber} | Veil & Vogue`,
+      subject: `Order Receipt - ${order.orderNumber} | Veil & Vogue`,
       html: emailHtml
     });
 
