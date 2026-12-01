@@ -28,27 +28,7 @@ export default function Wishlist() {
     toast.success('All wishlist items added to cart');
   };
 
-  if (!user) {
-    return (
-      <div className="pt-32 pb-20 min-h-screen flex items-center justify-center bg-ivory dark:bg-zinc-950">
-        <div className="text-center">
-          <Heart className="mx-auto mb-4 text-gold" size={64} />
-          <h1 className="font-serif text-3xl mb-2 text-gray-900 dark:text-ivory">
-            Please Login
-          </h1>
-          <p className="text-gray-600 dark:text-gray-400 mb-6">
-            Login to view and manage your wishlist
-          </p>
-          <Link
-            to="/login"
-            className="inline-block bg-gold text-white px-8 py-3 rounded-full font-semibold"
-          >
-            Login
-          </Link>
-        </div>
-      </div>
-    );
-  }
+  // Guests can use wishlist locally; logged-in users sync with server.
 
   if (wishlistLoading) {
     return (

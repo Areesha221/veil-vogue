@@ -79,11 +79,6 @@ const ProductDetail = () => {
   }, [id, navigate]);
 
   const handleWishlist = async () => {
-    if (!user) {
-      toast.error('Please login to add items to wishlist');
-      navigate('/login');
-      return;
-    }
     if (!product?._id) return;
     await toggleWishlist(product);
   };

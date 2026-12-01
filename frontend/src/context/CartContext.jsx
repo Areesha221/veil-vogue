@@ -12,18 +12,42 @@ export const CartProvider = ({ children }) => {
     return saved ? JSON.parse(saved) : [];
   });
 
-  const [wishlist, setWishlist] = useState([]);
+  const GUEST_WISHLIST_KEY = 'vv-wishlist-guest';
+  const [wishlist, setWishlist] = useState(() => {
+    try {
+      const saved = localStorage.getItem(GUEST_WISHLIST_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
   const [wishlistLoading, setWishlistLoading] = useState(false);
+
+  const normalizeWishlistItem = (item) => {
+    const product = item?.product || item;
+    if (!product?._id) return null;
+    return { product };
+  };
+
+  const saveGuestWishlist = (items) => {
+    try { localStorage.setItem(GUEST_WISHLIST_KEY, JSON.stringify(items)); } catch {}
+  };
 
   // Sync wishlist with auth state. Keep guest cart intact for guest checkout.
   useEffect(() => {
     if (loading) return;
 
     if (user) {
-      fetchWishlist();
+      (async () => {
+        await fetchWishlist();
+      })();
     } else {
-      setWishlist([]);
-      // Do not clear cart here; guests need cart persistence and users may continue as guest after logout.
+      try {
+        const saved = localStorage.getItem(GUEST_WISHLIST_KEY);
+        setWishlist(saved ? JSON.parse(saved) : []);
+      } catch {
+        setWishlist([]);
+      }
     }
   }, [user, loading]);
 
@@ -31,19 +55,40 @@ export const CartProvider = ({ children }) => {
     localStorage.setItem('vv-cart', JSON.stringify(cart));
   }, [cart]);
 
-  const fetchWishlist = async () => {
-    if (!user) {
-      setWishlist([]);
-      return;
-    }
+  useEffect(() => {
+    if (!user) saveGuestWishlist(wishlist);
+  }, [wishlist, user]);
 
+  const fetchWishlist = async () => {
+    if (!user) return;
     setWishlistLoading(true);
     try {
       const token = (localStorage.getItem('veil-vogue-token') || sessionStorage.getItem('veil-vogue-token')) || localStorage.getItem('token');
       const { data } = await axios.get('/api/wishlist', {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
-      setWishlist(Array.isArray(data) ? data : []);
+      const serverItems = Array.isArray(data) ? data : [];
+
+      // Merge guest wishlist into server wishlist once after login
+      let guestItems = [];
+      try { guestItems = JSON.parse(localStorage.getItem(GUEST_WISHLIST_KEY) || '[]'); } catch {}
+      const serverIds = new Set(serverItems.map((i) => String(i?.product?._id || i?._id || i?.product || '')));
+      const toMerge = (Array.isArray(guestItems) ? guestItems : [])
+        .map(normalizeWishlistItem)
+        .filter((i) => i && !serverIds.has(String(i.product._id)));
+
+      let merged = serverItems;
+      for (const item of toMerge) {
+        try {
+          const res = await axios.post('/api/wishlist/add', { productId: item.product._id }, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+          if (Array.isArray(res.data)) merged = res.data;
+        } catch (e) {
+          // ignore individual merge failures
+        }
+      }
+
+      setWishlist(Array.isArray(merged) ? merged : []);
+      if (toMerge.length) localStorage.removeItem(GUEST_WISHLIST_KEY);
     } catch (error) {
       if (error?.response?.status === 401) setWishlist([]);
       else console.error('Error fetching wishlist:', error);
@@ -86,13 +131,19 @@ export const CartProvider = ({ children }) => {
   };
 
   const addToWishlist = async (product) => {
-    if (!user) {
-      toast.error('Please login to add items to wishlist');
-      return false;
-    }
-
     const productId = product?._id || product;
     if (!productId) return false;
+
+    if (!user) {
+      setWishlist((prev) => {
+        if (prev.some((i) => String(i?.product?._id || i?._id || i?.product) === String(productId))) return prev;
+        const next = [...prev, { product: product?._id ? product : { _id: productId } }];
+        saveGuestWishlist(next);
+        return next;
+      });
+      toast.success('Added to wishlist');
+      return true;
+    }
 
     try {
       const token = (localStorage.getItem('veil-vogue-token') || sessionStorage.getItem('veil-vogue-token')) || localStorage.getItem('token');
@@ -107,7 +158,6 @@ export const CartProvider = ({ children }) => {
       return true;
     } catch (error) {
       if (error.response?.status === 400) {
-        // Already in wishlist on server; sync local state
         await fetchWishlist();
         return true;
       }
@@ -117,9 +167,16 @@ export const CartProvider = ({ children }) => {
   };
 
   const removeFromWishlist = async (productId) => {
+    if (!productId) return false;
+
     if (!user) {
-      toast.error('Please login');
-      return false;
+      setWishlist((prev) => {
+        const next = prev.filter((i) => String(i?.product?._id || i?._id || i?.product) !== String(productId));
+        saveGuestWishlist(next);
+        return next;
+      });
+      toast.success('Removed from wishlist');
+      return true;
     }
 
     try {
@@ -146,10 +203,6 @@ export const CartProvider = ({ children }) => {
   };
 
   const toggleWishlist = async (product) => {
-    if (!user) {
-      toast.error('Please login to add items to wishlist');
-      return false;
-    }
     const productId = product?._id || product;
     if (!productId) return false;
     if (isInWishlist(productId)) return removeFromWishlist(productId);
